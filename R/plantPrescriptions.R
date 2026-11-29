@@ -89,6 +89,85 @@ pixelEcoregionGroups <- function(ecoregionMap, pixelIndex) {
     ecoregionGroup = as.character(lv$ecoregionGroup[match(v, lv[[1L]])]))
 }
 
+# Stops unless ecoregionMap is a SpatRaster with the same geometry (extent,
+# rows and columns, resolution, CRS) as pixelGroupMap: planting reads both by
+# cell index, so on another grid a cell's ecoregionGroup would come from
+# another place. (The survivor check cannot catch that on a pixel where the
+# disturbance removed every cohort.)
+checkEcoregionMapGeometry <- function(ecoregionMap, pixelGroupMap) {
+  if (!inherits(ecoregionMap, "SpatRaster"))
+    stop("regenerate_LandR: ecoregionMap must be a SpatRaster", call. = FALSE)
+  same <- terra::compareGeom(ecoregionMap, pixelGroupMap, lyrs = FALSE, crs = TRUE,
+                             ext = TRUE, rowcol = TRUE, res = TRUE, stopOnError = FALSE,
+                             messages = FALSE)
+  if (!isTRUE(same))
+    stop("regenerate_LandR: ecoregionMap must have the same geometry as pixelGroupMap ",
+         "(extent, rows and columns, resolution and CRS; see terra::compareGeom()); ",
+         "ecoregionMap: ", paste(as.vector(terra::ext(ecoregionMap)), collapse = " "),
+         ", ", terra::nrow(ecoregionMap), " x ", terra::ncol(ecoregionMap),
+         "; pixelGroupMap: ", paste(as.vector(terra::ext(pixelGroupMap)), collapse = " "),
+         ", ", terra::nrow(pixelGroupMap), " x ", terra::ncol(pixelGroupMap), call. = FALSE)
+  invisible(NULL)
+}
+
+# Stops unless every row of appliedDisturbances has stage "applied": replanting
+# takes these rows as evidence that a disturbance happened, which planned rows
+# (or rows with a missing stage) are not.
+checkAppliedStage <- function(applied) {
+  if (!nrow(applied)) return(invisible(NULL))
+  if (is.null(applied$stage))
+    stop("regenerate_LandR: appliedDisturbances has no stage column", call. = FALSE)
+  bad <- which(is.na(applied$stage) | applied$stage != "applied")
+  if (length(bad)) {
+    q <- function(x) if (is.na(x)) "NA" else paste0('"', x, '"')
+    i <- bad[1L]
+    stop("regenerate_LandR: appliedDisturbances has ", length(bad), " row(s) whose stage ",
+         'is not "applied"; only applied rows are replanted (first: year ',
+         applied$year[i], ", pixelIndex ", applied$pixelIndex[i], ", stage ",
+         q(applied$stage[i]), ", source ", q(applied$source[i]), ")", call. = FALSE)
+  }
+  invisible(NULL)
+}
+
+# Stops if a planted speciesCode x ecoregionGroup has no row in speciesEcoregion
+# for `currentTime`: the rows of its latest year at or before currentTime, the
+# rows Biomass_core uses (LandR::speciesEcoregionLatestYear()); Biomass_core
+# would otherwise stop on the planted cohorts in its growth step. One line per
+# prescription, with its number of pixels and the missing combinations.
+# NULL speciesEcoregion (not in the run) is not checked.
+# @param px data.table pixelIndex, prescription, ecoregionGroup (pixels to plant).
+# @param mix data.table prescription, speciesCode (species planted per prescription).
+checkPlantedTraits <- function(px, mix, speciesEcoregion, currentTime) {
+  if (is.null(speciesEcoregion)) return(invisible(NULL))
+  se <- data.table::as.data.table(speciesEcoregion)
+  if (!all(c("speciesCode", "ecoregionGroup") %in% names(se)))
+    stop("regenerate_LandR: speciesEcoregion must have speciesCode and ecoregionGroup columns",
+         call. = FALSE)
+  if ("year" %in% names(se)) {
+    se <- se[se$year <= currentTime]
+    if (nrow(se)) se <- se[se$year == max(se$year)]
+  }
+  have <- paste(as.character(se$speciesCode), as.character(se$ecoregionGroup), sep = " x ")
+  need <- mix[, c("prescription", "speciesCode")][
+    px[, c("pixelIndex", "prescription", "ecoregionGroup")], on = "prescription",
+    allow.cartesian = TRUE, nomatch = NULL]
+  need[, combo := paste(as.character(speciesCode), ecoregionGroup, sep = " x ")]
+  miss <- need[!combo %in% have]
+  if (nrow(miss)) {
+    perPresc <- miss[, list(nPix = data.table::uniqueN(pixelIndex),
+                            combos = paste(sort(unique(combo)), collapse = ", ")),
+                     by = "prescription"]
+    stop("regenerate_LandR: ", paste0("prescription ", perPresc$prescription,
+                                      " would plant ", perPresc$nPix, " pixel(s) with species ",
+                                      "that have no speciesEcoregion traits in year ",
+                                      currentTime, " for the pixel's ecoregionGroup (",
+                                      perPresc$combos, ")", collapse = "; "),
+         ". Biomass_core needs those traits to grow the planted cohorts; check the ",
+         "prescription's species against speciesEcoregion.", call. = FALSE)
+  }
+  invisible(NULL)
+}
+
 # Stops if `ids` holds prescription ids that are not rows of regenPrescriptions.
 checkPrescriptionIds <- function(ids, regenPrescriptions) {
   ids <- unique(as.character(ids[!is.na(ids)]))
@@ -186,9 +265,13 @@ updatePlantingQueue <- function(queue, applied, regenPrescriptions, year) {
 # @param pixelEcoregion data.table pixelIndex, ecoregionGroup.
 # @param initialB biomass (g/m2) of each planted cohort.
 # @param currentTime the current year.
+# @param speciesEcoregion optional LandR speciesEcoregion; when given, every
+#   planted speciesCode x ecoregionGroup must have traits for currentTime
+#   (checkPlantedTraits()).
 # @return list(cohortData, pixelGroupMap).
 plantPrescriptions <- function(cohortData, pixelGroupMap, queueDue, regenPrescriptions,
-                               pixelEcoregion, initialB, currentTime) {
+                               pixelEcoregion, initialB, currentTime,
+                               speciesEcoregion = NULL) {
   cohortData <- data.table::as.data.table(cohortData)
   if (!is.numeric(initialB) || length(initialB) != 1L || is.na(initialB) || initialB <= 0)
     stop("regenerate_LandR: initialB must be a single positive number", call. = FALSE)
@@ -241,6 +324,7 @@ plantPrescriptions <- function(cohortData, pixelGroupMap, queueDue, regenPrescri
     stop("regenerate_LandR: ", data.table::uniqueN(bad$pixelIndex), " pixel(s) to plant ",
          "have surviving cohorts whose ecoregionGroup differs from ecoregionMap",
          call. = FALSE)
+  checkPlantedTraits(px, mix, speciesEcoregion, currentTime)
 
   # one new pixel group per old group x ecoregionGroup x prescription
   maxPG <- max(c(0, pgv, cohortData$pixelGroup), na.rm = TRUE)

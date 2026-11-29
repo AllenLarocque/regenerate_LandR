@@ -406,3 +406,83 @@ test_that("NA ages do not disturb the merge; regenPrescriptions is declared as a
   expect_equal(out$cohortData, cd[1:2])
   expect_true("regenPrescriptions" %in% SpaDES.core::outputObjects(sim, "regenerate_LandR")$objectName)
 })
+
+test_that("an ecoregionMap whose geometry differs from pixelGroupMap stops (pixel without survivors)", {
+  ls <- landscape()
+  # the same values on a grid shifted one cell east: cell 1 is not the same place
+  shifted <- terra::rast(nrows = 4, ncols = 4, xmin = 100, xmax = 500, ymin = 0, ymax = 400,
+                         vals = rep(1:2, each = 8L), names = "ecoregionMap")
+  levels(shifted) <- data.frame(ID = 1:2, ecoregionGroup = c("1_01", "1_02"))
+  # the clearcut removes every cohort on pixel 1, so no survivor check applies
+  sim <- makeSim(plannedRows(pixelIndex = 1L, prescription = "pl70sx30"))
+  sim$ecoregionMap <- shifted
+  expect_error(spades(sim, debug = FALSE),
+               "ecoregionMap must have the same geometry as pixelGroupMap")
+  # nothing planted: the applier's clearcut is the only change
+  expect_false(any(as.character(sim$cohortData$speciesCode) == "Pice_gla" &
+                     sim$cohortData$age == 2L))
+})
+
+test_that("appliedDisturbances rows whose stage is not 'applied' stop the replant event", {
+  sim <- makeSim(withApplier = FALSE)
+  sim$appliedDisturbances <- rbindlist(list(
+    appliedRow(), appliedRow(pixelIndex = 2L, stage = "planned"),
+    appliedRow(pixelIndex = 3L, stage = NA_character_)))
+  expect_error(spades(sim, debug = FALSE),
+               paste0("appliedDisturbances has 2 row\\(s\\) whose stage is not \"applied\".*",
+                      "first: year 1, pixelIndex 2, stage \"planned\""))
+  expect_equal(nrow(sim$plantingQueue), 0L)
+  expect_equal(sim$cohortData, landscape()$cohortData)
+
+  # applied rows only: planted as before
+  sim <- makeSim(withApplier = FALSE)
+  sim$appliedDisturbances <- appliedRow(pixelIndex = 1L)
+  sim <- spades(sim, debug = FALSE)
+  expect_true(all(c("Pice_gla", "Pinu_con") %in%
+                    as.character(pixelCohorts(sim, 1L)[age == 2L]$speciesCode)))
+})
+
+test_that("planted species without speciesEcoregion traits for the pixel's ecoregionGroup stop", {
+  ev <- plannedRows(pixelIndex = 1:3, prescription = "pl70sx30")
+  sim <- makeSim(ev)
+  sim$speciesEcoregion <- testSpeciesEcoregion(drop = "Pice_gla x 1_01")
+  expect_error(spades(sim, debug = FALSE),
+               paste0("prescription pl70sx30 would plant 3 pixel\\(s\\) with species that have ",
+                      "no speciesEcoregion traits in year 1.*Pice_gla x 1_01"))
+  # only the latest year at or before the current year counts (as in Biomass_core)
+  sim <- makeSim(ev)
+  sim$speciesEcoregion <- rbindlist(list(testSpeciesEcoregion(drop = "Pice_gla x 1_01"),
+                                         testSpeciesEcoregion(year = 2L)))
+  expect_error(spades(sim, debug = FALSE), "Pice_gla x 1_01")
+  sim <- makeSim(ev)
+  sim$speciesEcoregion <- testSpeciesEcoregion(year = 2L)
+  expect_error(spades(sim, debug = FALSE), "no speciesEcoregion traits in year 1")
+
+  # complete traits: planted; no speciesEcoregion in the sim: no check
+  sim <- makeSim(ev)
+  sim$speciesEcoregion <- testSpeciesEcoregion()
+  sim <- spades(sim, debug = FALSE)
+  expect_equal(nrow(pixelCohorts(sim, 1L)[age == 2L]), 2L)
+  sim <- spades(makeSim(ev), debug = FALSE)
+  expect_equal(nrow(pixelCohorts(sim, 1L)[age == 2L]), 2L)
+})
+
+test_that("speciesEcoregion is declared as an input", {
+  md <- SpaDES.core::moduleMetadata(module = "regenerate_LandR", path = dirname(moduleRoot()))
+  expect_true("speciesEcoregion" %in% md$inputObjects$objectName)
+})
+
+test_that("loadOrder metadata: init after Biomass_borealDataPrep and Biomass_core", {
+  ord <- derivedLoadOrder()
+  lab <- paste(ord, collapse = " > ")
+  expect_true(match("regenerate_LandR", ord) > match("Biomass_core", ord), label = lab)
+  expect_true(match("regenerate_LandR", ord) > match("Biomass_borealDataPrep", ord), label = lab)
+})
+
+test_that("reqdPkgs pins disturbanceTable by commit with a version floor", {
+  pk <- unlist(SpaDES.core::moduleMetadata(module = "regenerate_LandR",
+                                           path = dirname(moduleRoot()))$reqdPkgs)
+  expect_identical(grep("disturbanceTable", pk, value = TRUE),
+                   paste0("AllenLarocque/disturbanceTable@",
+                          "a38702bde0351b4797d037264fa85957de2a4647 (>= 0.1.0)"))
+})

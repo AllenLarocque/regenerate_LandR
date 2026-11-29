@@ -8,6 +8,9 @@ cohorts after disturbance, following regeneration prescriptions.
 Each year, the module reads that year's `appliedDisturbances` (the applied
 rows of the shared disturbance table, written by
 [`disturbanceApply_LandR`](https://github.com/AllenLarocque/disturbanceApply_LandR)).
+Every row must have `stage` `"applied"`: a planned row is not evidence that a
+disturbance happened, so any other stage (or a missing one) stops the run,
+with the number of such rows and the first of them.
 Each applied row names a prescription in its `prescription` column (`NA`
 means `"natural"`). For every disturbed pixel whose prescription plants
 something, the module queues a planting in `plantingQueue`, due
@@ -31,8 +34,16 @@ prescription's species mix.
   `cohortData` columns) to an existing group takes that group's number, and
   identical new groups are merged with each other. Existing groups and their
   pixels are never changed by this merge.
+- `ecoregionMap` must have the same geometry as `pixelGroupMap` (extent, rows
+  and columns, resolution and CRS, checked with `terra::compareGeom()`)
+  before anything is planted; the two maps are read by cell index.
 - The `ecoregionGroup` of a planted pixel's surviving cohorts must match
   `ecoregionMap`; if not, the run stops.
+- When `speciesEcoregion` is in the simulation, every planted species must have
+  traits for the pixel's `ecoregionGroup` in the rows `Biomass_core` uses that
+  year (the latest `year` at or before the current year). If not, the run stops
+  before planting, naming the prescription, its number of pixels and the
+  missing species x ecoregionGroup combinations.
 - If a queued pixel is disturbed again before its planting is due, the queued
   planting is dropped (a message gives the number of pixels); the new
   disturbance's prescription decides what regenerates there.
@@ -90,6 +101,27 @@ is 6). Planting therefore sees the cohorts after that year's disturbances and
 before that year's growth. A warning is given when `replantPriority` is 5 or
 more.
 
+## Initialisation order
+
+Event priorities order the yearly events; they do not order the modules'
+`init` events, which SpaDES derives from the objects modules expect and create.
+This module expects and creates `cohortData` and `pixelGroupMap`, which makes
+dependency cycles with the LandR modules. Its `loadOrder` metadata puts its
+init after `Biomass_borealDataPrep` and `Biomass_core` (names not in a run are
+ignored).
+
+That metadata cannot fix the order of other modules. With a harvest planner
+that reads `cohortData` and writes the disturbance table, the cycles run
+through the planner and modules such as `Biomass_yieldTables` and `thlbBC`,
+and SpaDES drops the edges that would have put them after
+`Biomass_borealDataPrep`; their inits then run before `cohortData` exists. In
+such a project set the module order explicitly (`simInit(loadOrder =)`, or
+`loadOrder` in the `setupProject()` output): the LandR data preparation modules
+first, then `Biomass_core`, the modules that read its outputs in their init,
+the planner, `disturbanceApply_LandR` and this module. The
+[harvestIntegration](https://github.com/AllenLarocque/harvestIntegration)
+project's `global.R` is a working example.
+
 ## `initialB` and `Biomass_core`'s `minCohortBiomass`
 
 `Biomass_core` removes cohorts with less biomass than its `minCohortBiomass`
@@ -139,7 +171,8 @@ unchanged, so no temporary `Provenance` column is ever added.
 ## Inputs and outputs
 
 Inputs: `appliedDisturbances`, `regenPrescriptions`, `cohortData`,
-`pixelGroupMap`, `ecoregionMap`, and optionally `plantingQueue` (to resume). Outputs: `cohortData`, `pixelGroupMap`, `regenPrescriptions` (as validated), and
+`pixelGroupMap`, `ecoregionMap`, and optionally `plantingQueue` (to resume)
+and `speciesEcoregion` (to check planted species before planting). Outputs: `cohortData`, `pixelGroupMap`, `regenPrescriptions` (as validated), and
 `plantingQueue` (`pixelIndex` integer, `prescription` character, `dueYear`
 integer, `disturbedYear` integer).
 

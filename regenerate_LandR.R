@@ -14,15 +14,18 @@ defineModule(sim, list(
            email = "38874024+AllenLarocque@users.noreply.github.com")
   ),
   childModules = character(0),
-  version = list(regenerate_LandR = "0.0.1"),
+  version = list(regenerate_LandR = "0.0.2"),
   spatialExtent = terra::ext(rep(0, 4)),
   timeframe = as.POSIXlt(c(NA, NA)),
   timeunit = "year",
   citation = list("citation.bib"),
   documentation = list("README.md"),
-  loadOrder = list(),
+  # init after the LandR modules that make cohortData and pixelGroupMap: this
+  # module expects and creates both, and those dependency cycles would otherwise
+  # let SpaDES place it anywhere. Modules named here but not in a run are ignored.
+  loadOrder = list(after = c("Biomass_borealDataPrep", "Biomass_core")),
   reqdPkgs = list("SpaDES.core", "data.table", "terra",
-                  "AllenLarocque/disturbanceTable@allen-dev"),
+                  "AllenLarocque/disturbanceTable@a38702bde0351b4797d037264fa85957de2a4647 (>= 0.1.0)"),
   parameters = bindrows(
     defineParameter("replantPriority", "numeric", 3.5, NA, NA,
                     paste("Event priority of the yearly replant event. It must run",
@@ -41,9 +44,10 @@ defineModule(sim, list(
     expectsInput("appliedDisturbances", "data.table",
                  desc = paste("This year's applied disturbance rows",
                               "(disturbanceTable::disturbanceTableColumns('applied')),",
-                              "from disturbanceApply_LandR. Only rows of the current year",
-                              "are used; the prescription column (NA = natural) names a",
-                              "row of regenPrescriptions."),
+                              "from disturbanceApply_LandR. Every row must have stage",
+                              "'applied' (the module stops otherwise). Only rows of the",
+                              "current year are used; the prescription column (NA =",
+                              "natural) names a row of regenPrescriptions."),
                  sourceURL = NA),
     expectsInput("regenPrescriptions", "data.table",
                  desc = paste("Regeneration prescriptions",
@@ -71,7 +75,16 @@ defineModule(sim, list(
                  desc = paste("LandR ecoregion map (from Biomass_borealDataPrep): a",
                               "categorical SpatRaster whose levels table has an",
                               "ecoregionGroup column. Gives the ecoregionGroup of",
-                              "planted cohorts."),
+                              "planted cohorts. Must have the same geometry as",
+                              "pixelGroupMap (terra::compareGeom())."),
+                 sourceURL = NA),
+    expectsInput("speciesEcoregion", "data.table",
+                 desc = paste("Optional: LandR species traits by ecoregionGroup and year",
+                              "(from Biomass_borealDataPrep / Biomass_speciesParameters).",
+                              "When present, every planted speciesCode x ecoregionGroup",
+                              "must have a row in the latest year at or before the current",
+                              "year (the rows Biomass_core uses), or the module stops",
+                              "before planting."),
                  sourceURL = NA)
   ),
   outputObjects = bindrows(
@@ -124,6 +137,7 @@ Replant <- function(sim) {
   year <- as.integer(time(sim))
   applied <- sim$appliedDisturbances
   if (is.null(applied)) applied <- disturbanceTable::newDisturbanceTable("applied")
+  checkAppliedStage(applied)
   applied <- applied[applied$year == year]
 
   # Everything is computed first; the simList is only changed at the end.
@@ -131,11 +145,13 @@ Replant <- function(sim) {
   rp <- checkedRegenPrescriptions(sim$regenPrescriptions)
   q <- updatePlantingQueue(sim$plantingQueue, applied, rp, year)
   if (nrow(q$due)) {
+    checkEcoregionMapGeometry(sim$ecoregionMap, sim$pixelGroupMap)
     out <- plantPrescriptions(
       cohortData = sim$cohortData, pixelGroupMap = sim$pixelGroupMap,
       queueDue = q$due, regenPrescriptions = rp,
       pixelEcoregion = pixelEcoregionGroups(sim$ecoregionMap, q$due$pixelIndex),
-      initialB = P(sim)$initialB, currentTime = year)
+      initialB = P(sim)$initialB, currentTime = year,
+      speciesEcoregion = sim$speciesEcoregion)
     sim$cohortData <- out$cohortData
     sim$pixelGroupMap <- out$pixelGroupMap
   }

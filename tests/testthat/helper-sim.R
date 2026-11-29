@@ -140,3 +140,74 @@ pixelCohorts <- function(sim, pix) {
   cd <- cd[order(as.character(speciesCode), age)]
   cd[, pixelGroup := NULL][]
 }
+
+# A speciesEcoregion table (as Biomass_borealDataPrep makes it) with year 0 rows
+# for every species x ecoregionGroup of the landscape; `drop` removes the rows
+# whose "speciesCode x ecoregionGroup" is in it.
+testSpeciesEcoregion <- function(drop = character(0), year = 0L) {
+  se <- data.table::CJ(ecoregionGroup = c("1_01", "1_02"),
+                       speciesCode = c("Pice_gla", "Pinu_con"))
+  se[, `:=`(establishprob = 0.5, maxB = 10000L, maxANPP = 300, year = as.integer(year))]
+  se[, ecoregionGroup := factor(ecoregionGroup)]
+  se[!paste(speciesCode, ecoregionGroup, sep = " x ") %in% drop]
+}
+
+# One applied row (disturbanceTable::disturbanceTableColumns("applied")); any
+# column can be overridden through `...`.
+appliedRow <- function(...) {
+  ar <- data.table::data.table(year = 1L, pixelIndex = 1L, speciesCode = "Pinu_con",
+    ageMin = NA_integer_, ageMax = NA_integer_, severity = 1, severityBasis = "biomass",
+    type = "clearcut", source = "test", stage = "applied", prescription = "pl70sx30",
+    age = 60L, removedB = 6000)
+  args <- list(...)
+  if (length(args)) ar[, names(args) := args]
+  ar
+}
+
+# Stub modules standing in for Biomass_borealDataPrep (creates cohortData and
+# pixelGroupMap) and Biomass_core (expects and creates them), metadata only, to
+# check the init order SpaDES derives from a module's loadOrder metadata.
+writeStubLandRModules <- function(dir) {
+  io <- c("cohortData", "pixelGroupMap")
+  stub <- function(name, expects) {
+    mdir <- file.path(dir, name)
+    dir.create(mdir, recursive = TRUE, showWarnings = FALSE)
+    ins <- if (expects)
+      paste0("expectsInput('", io, "', 'ANY', desc = 'x')", collapse = ", ") else ""
+    outs <- paste0("createsOutput('", io, "', 'ANY', desc = 'x')", collapse = ", ")
+    writeLines(c(
+      "defineModule(sim, list(",
+      sprintf("  name = '%s', description = 'stub', keywords = 'test',", name),
+      "  authors = person('A', 'B', role = 'aut'), childModules = character(0),",
+      sprintf("  version = list(%s = '0.0.1'), timeframe = as.POSIXlt(c(NA, NA)),", name),
+      "  timeunit = 'year', citation = list(), documentation = list(),",
+      "  reqdPkgs = list('data.table'),",
+      "  parameters = rbind(defineParameter('.useCache', 'logical', FALSE, NA, NA, 'x')),",
+      sprintf("  inputObjects = bindrows(%s),", ins),
+      sprintf("  outputObjects = bindrows(%s)", outs),
+      "))",
+      sprintf("doEvent.%s <- function(sim, eventTime, eventType) invisible(sim)", name)
+    ), file.path(mdir, paste0(name, ".R")))
+  }
+  stub("Biomass_borealDataPrep", expects = FALSE)
+  stub("Biomass_core", expects = TRUE)
+  invisible(dir)
+}
+
+# The module order simInit() derives when this module is listed before the
+# two stubs (no .inputObjects and no init are run).
+derivedLoadOrder <- function() {
+  mp <- tempfile("regenOrder_")
+  dir.create(mp)
+  file.symlink(moduleRoot(), file.path(mp, "regenerate_LandR"))
+  writeStubLandRModules(mp)
+  old <- options(spades.dotInputObjects = FALSE, spades.allowInitDuringSimInit = FALSE)
+  on.exit(options(old), add = TRUE)
+  sim <- SpaDES.core::simInit(
+    times = list(start = 1, end = 1),
+    modules = list("regenerate_LandR", "Biomass_core", "Biomass_borealDataPrep"),
+    params = list(.globals = list(verbose = FALSE)),
+    paths = list(modulePath = mp, outputPath = tempfile("regen_")),
+    objects = landscape())
+  unlist(SpaDES.core::modules(sim))
+}

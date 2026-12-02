@@ -89,6 +89,39 @@ nothing. `"natural"` is reserved: its row must have an empty species mix, or
 the run stops. Regeneration on those pixels is left to the other modules of the run
 (for example `Biomass_core`'s seed dispersal and resprouting).
 
+## Natural regeneration after fire (optional)
+
+With `postFireRegenPriority` set (default `NA`: no event), a yearly
+`postFireRegen` event takes this year's applied rows whose `type` is in
+`postFireTypes` (default `"wildfire"`) and regenerates their pixels the way
+LandR does after a fire: serotiny and resprouting of the species that burned
+there, by `LandR::doSerotiny()` and `LandR::doResprouting()`, with the new
+cohorts added by `LandR::updateCohortData()`. These are the functions
+`LandR::FireDisturbance()` (and so `Biomass_regeneration`) uses; this module
+only calls them. The burned species and ages come from the rows'
+`speciesCode` and `age` (one row per burned cohort, as
+`disturbanceTable::recordBurn()` writes them), the ecoregion group from
+`ecoregionMap`. The event also appends the burned pixels to LandR's
+`treedFirePixelTableSinceLastDisp` (as `FireDisturbance()` does), which
+`Biomass_core`'s dispersal reads.
+
+The burned cohorts must already be gone (pixel group 0) when the event runs,
+for example removed by `disturbanceApply_LandR`'s fire event
+(`fireApplyPriority`) at a lower priority; the event stops otherwise. A pixel
+where nothing regenerates stays empty. This differs from
+`LandR::FireDisturbance()`, which keeps the old cohorts on burned pixels in a
+year when no pixel regenerates. Where regeneration succeeds, the cohorts are
+the same as `FireDisturbance()`'s (a test checks this).
+
+Set `postFireRegenPriority` after the fire rows are written and their cohorts
+removed, and before the next growth event. Fire rows reach the replant event
+only in the fire year, before they exist, so they are never planted: fire
+regeneration is natural.
+
+`species`, `speciesEcoregion` and `sufficientLight` (from the LandR data
+preparation modules) are needed only by this event; `inactivePixelIndex` is
+used if present.
+
 ## Event priority: after apply, before growth
 
 The replant event runs every year from `start(sim)` at priority
@@ -166,6 +199,8 @@ unchanged, so no temporary `Provenance` column is ever added.
 |---|---|---|---|
 | `replantPriority` | numeric | `3.5` | Priority of the yearly replant event (see above). |
 | `initialB` | numeric | `10` | Biomass (g/m2) of each planted cohort (at least 1; keep it at or above `Biomass_core`'s `minCohortBiomass`). |
+| `postFireRegenPriority` | numeric | `NA` | `NA`: no post-fire event. A number: priority of the yearly post-fire event (see above); above `replantPriority`. |
+| `postFireTypes` | character | `"wildfire"` | Disturbance types the post-fire event treats as fire. |
 | `.useCache` | logical | `FALSE` | Not used by the events. |
 
 ## Inputs and outputs
@@ -175,6 +210,10 @@ Inputs: `appliedDisturbances`, `regenPrescriptions`, `cohortData`,
 and `speciesEcoregion` (to check planted species before planting). Outputs: `cohortData`, `pixelGroupMap`, `regenPrescriptions` (as validated), and
 `plantingQueue` (`pixelIndex` integer, `prescription` character, `dueYear`
 integer, `disturbedYear` integer).
+
+The post-fire event also reads `species`, `sufficientLight`,
+`inactivePixelIndex` (optional) and `treedFirePixelTableSinceLastDisp`, and
+writes `treedFirePixelTableSinceLastDisp`.
 
 ## Tests
 

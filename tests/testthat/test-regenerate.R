@@ -484,5 +484,5 @@ test_that("reqdPkgs pins disturbanceTable by commit with a version floor", {
                                            path = dirname(moduleRoot()))$reqdPkgs)
   expect_identical(grep("disturbanceTable", pk, value = TRUE),
                    paste0("AllenLarocque/disturbanceTable@",
-                          "a38702bde0351b4797d037264fa85957de2a4647 (>= 0.1.0)"))
+                          "1c7e598250e005df4d21762e9a79dccfc18b04e6 (>= 0.2.0)"))
 })
